@@ -2,16 +2,16 @@ import { useEffect } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
 const ScrollToTop: React.FC = () => {
-    const { pathname } = useLocation();
+    const { pathname, hash } = useLocation();
     const navType = useNavigationType();
 
     useEffect(() => {
-        // Only scroll to top if it's a new navigation (PUSH) or REPLACE
-        // If it's POP (back/forward), let the browser or useScrollRestoration handle it
-        if (navType !== 'POP') {
+        // New navigation (PUSH/REPLACE) starts at the top. Back/forward (POP)
+        // keeps the browser's position; a #hash link scrolls to its target.
+        if (navType !== 'POP' && !hash) {
             window.scrollTo(0, 0);
         }
-    }, [pathname, navType]);
+    }, [pathname, hash, navType]);
 
     return null;
 };

@@ -28,13 +28,13 @@ const AnalysisGrid: React.FC<AnalysisGridProps> = ({ children, title, icon: Icon
                 <div className="absolute bottom-0 right-0 w-3 h-3 border-b border-r border-white/30" />
 
                 {/* Header */}
-                <div className="flex items-center gap-3 text-white/50 uppercase tracking-widest text-[10px] font-bold font-mono mb-4 border-b border-white/5 pb-2 border-dashed">
+                <div className="flex items-center gap-3 text-white/62 uppercase tracking-[0.06em] text-[12px] font-bold font-mono mb-4 border-b border-white/5 pb-2 border-dashed">
                     {Icon && <Icon className="h-3 w-3" />}
                     {title}
                 </div>
 
                 {/* Content */}
-                <div className="text-white/80 text-sm font-mono leading-relaxed relative z-10 flex-1 flex flex-col">
+                <div className="text-white/80 text-sm font-sans leading-relaxed relative z-10 flex-1 flex flex-col">
                     {children}
                 </div>
 

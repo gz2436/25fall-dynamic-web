@@ -12,8 +12,10 @@ const TypewriterText = ({ text }: { text: string }) => {
 
         const timer = setInterval(() => {
             if (i < text.length) {
-                setDisplayedText((prev) => prev + text.charAt(i));
+                // Slice instead of appending: the updater used to run after
+                // i++ and read the next index, dropping the 2nd character.
                 i++;
+                setDisplayedText(text.slice(0, i));
             } else {
                 clearInterval(timer);
                 setIsComplete(true);
@@ -55,14 +57,14 @@ const ExpandableSection: React.FC<ExpandableSectionProps> = ({ text }) => {
                     WebkitMaskImage: !isExpanded && isLong ? 'linear-gradient(to bottom, black 50%, transparent 100%)' : 'none'
                 }}
             >
-                <p className="text-base md:text-xl leading-relaxed text-white font-mono tracking-tight mb-4">
+                <p className="font-sans text-[17px] md:text-[18px] leading-[1.6] tracking-normal text-left max-w-[65ch] text-white/88 mb-4">
                     <TypewriterText text={text} />
                 </p>
             </div>
             {isLong && (
                 <button
                     onClick={() => setIsExpanded(!isExpanded)}
-                    className="text-[10px] uppercase font-bold tracking-widest text-[#00ff41] hover:text-white flex items-center gap-2 mt-2 select-none ml-auto"
+                    className="text-[12px] uppercase font-bold tracking-[0.06em] text-[#00ff41] hover:text-white flex items-center gap-2 mt-2 select-none ml-auto font-mono"
                 >
                     {isExpanded ? 'COLLAPSE [-]' : 'READ_FULL_DOSSIER [+]'}
                 </button>

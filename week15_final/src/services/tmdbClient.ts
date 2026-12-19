@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { MovieListResponse, Movie } from '../types/tmdb';
 
 // PROXY ARCHITECTURE:
 // We now route requests through our own /api/tmdb endpoint.
@@ -7,9 +8,6 @@ import axios from 'axios';
 // Detect if we are in "Proxy Mode" (Production/Preview) or "Direct Mode" (Local without Proxy)
 // ideally we use proxy for both.
 const BASE_URL = '/api/tmdb';
-
-// Simple in-memory cache
-const cache = new Map();
 
 // Create an axios instance
 const tmdb = axios.create({
@@ -55,64 +53,8 @@ tmdb.interceptors.response.use(null, async (error) => {
     return Promise.reject(error);
 });
 
-import { MovieListResponse, Movie, Video, Credits, ImageResponse } from '../types/tmdb';
 
-// ... (Rest of imports/vars)
 
-export const getPopularMovies = async (page = 1): Promise<MovieListResponse> => {
-    try {
-        const response = await tmdb.get('/movie/popular', { params: { page } });
-        return response.data;
-    } catch (error) {
-        console.error("Error fetching popular movies:", error);
-        return { results: [], total_pages: 0, page: 0, total_results: 0 };
-    }
-};
-
-// Algorithm of Truth: Curated Popular Movies
-// Filters out "popular trash" (low rating) while keeping "divisive blockbusters".
-export const getCuratedMovies = async (page: number = 1): Promise<MovieListResponse> => {
-    try {
-        const response = await tmdb.get('/discover/movie', {
-            params: {
-                page,
-                sort_by: 'popularity.desc',
-                'vote_average.gte': 6.0, // The "Decency Floor"
-                'vote_count.gte': 100,   // Minimum consensus
-                include_adult: false
-            }
-        });
-        /** @type {import('../types/tmdb').MovieListResponse} */
-        const data = response.data;
-        return data;
-    } catch (error) {
-        console.error("Error fetching curated movies:", error);
-        /** @type {import('../types/tmdb').MovieListResponse} */
-        return { results: [], total_pages: 0, page: 0, total_results: 0 };
-    }
-};
-
-// Pool B: Hidden Gems (High Quality, Lower Visibility)
-// "The 50% Niche"
-export const getHiddenGems = async (page: number = 1): Promise<MovieListResponse> => {
-    try {
-        const response = await tmdb.get('/discover/movie', {
-            params: {
-                page,
-                sort_by: 'vote_average.desc',
-                'vote_average.gte': 7.5,
-                'vote_count.gte': 100,
-                'vote_count.lte': 5000, // Not "blockbusters"
-                include_adult: false,
-                'primary_release_date.gte': '2000-01-01' // Modern classics, avoid too old for now if needed
-            }
-        });
-        return response.data;
-    } catch (error) {
-        console.error("Error fetching hidden gems:", error);
-        return { results: [], total_pages: 0, total_results: 0, page: 0 };
-    }
-};
 
 export const getMovieDetails = async (id: number | string): Promise<Movie | null> => {
     // We don't cache details globally as they might change or be too many, 
@@ -130,74 +72,52 @@ export const getMovieDetails = async (id: number | string): Promise<Movie | null
     }
 };
 
-export const getPersonDetails = async (id: number | string): Promise<any | null> => {
-    try {
-        const response = await tmdb.get(`/person/${id}`, {
-            params: {
-                append_to_response: 'movie_credits,images'
-            }
-        });
-        return response.data;
-    } catch (error) {
-        console.error(`Error fetching details for person ${id}:`, error);
-        return null;
-    }
+
+
+/**
+ * Discover query that throws on failure. The daily-pick engine needs to tell
+ * "TMDB has no films for this" apart from "the request failed".
+ */
+export const discoverMoviesOrThrow = async (params: Record<string, unknown> = {}): Promise<MovieListResponse> => {
+    const response = await tmdb.get('/discover/movie', {
+        params: {
+            include_adult: false,
+            include_video: false,
+            language: 'en-US',
+            sort_by: 'popularity.desc',
+            ...params
+        }
+    });
+    return response.data;
 };
 
-export const getCompanyDetails = async (id: number | string): Promise<any | null> => {
+/** Same query for UI lists: returns an empty list on failure. */
+export const discoverMovies = async (params: Record<string, unknown> = {}): Promise<MovieListResponse> => {
     try {
-        // Company details endpoint doesn't support append_to_response for movies directly in the same way as person
-        // So we might need two calls or use discover
-        const details = await tmdb.get(`/company/${id}`);
-
-        // Fetch movies by this company
-        const movies = await tmdb.get('/discover/movie', {
-            params: {
-                with_companies: id,
-                sort_by: 'popularity.desc'
-            }
-        });
-
-        return { ...details.data, movies: movies.data };
-    } catch (error) {
-        console.error(`Error fetching details for company ${id}:`, error);
-        return null;
-    }
-};
-
-export const discoverMovies = async (params: any = {}): Promise<MovieListResponse> => {
-    try {
-        const response = await tmdb.get('/discover/movie', {
-            params: {
-                include_adult: false,
-                include_video: false,
-                language: 'en-US',
-                sort_by: 'popularity.desc',
-                ...params
-            }
-        });
-        /** @type {import('../types/tmdb').MovieListResponse} */
-        const data = response.data;
-        return data;
+        return await discoverMoviesOrThrow(params);
     } catch (error) {
         console.error("Error discovering movies:", error);
-        /** @type {import('../types/tmdb').MovieListResponse} */
         return { results: [], total_pages: 0, page: 0, total_results: 0 };
     }
 };
 
-export const searchMovies = async (query: string): Promise<Movie[]> => {
-    try {
-        const response = await tmdb.get('/search/movie', {
-            params: {
-                query,
-            },
-        });
-        return response.data.results;
-    } catch (error) {
-        console.error("Error searching movies:", error);
-        return [];
-    }
+/**
+ * Full-screen backdrop: the 1280px file is ~10x smaller than the original
+ * (e.g. 240 KB vs 2.3 MB). Screens that need more pixels than 1280 (large
+ * or retina displays) still get the original.
+ */
+export const BACKDROP_HERO_SIZES = '100vw';
+
+export const getBackdropSrcSet = (path: string | null): string | undefined => {
+    if (!path) return undefined;
+    return `${getImageUrl(path, 'w1280')} 1280w, ${getImageUrl(path, 'original')} 3840w`;
+};
+
+/** The file the browser picks from getBackdropSrcSet at full viewport width. */
+export const getHeroBackdropUrl = (path: string | null): string | null => {
+    if (!path) return null;
+    const neededWidth = window.innerWidth * (window.devicePixelRatio || 1);
+    return getImageUrl(path, neededWidth <= 1280 ? 'w1280' : 'original');
 };
 
 export const getImageUrl = (path: string | null, size: string = 'original'): string | null => {
@@ -206,33 +126,3 @@ export const getImageUrl = (path: string | null, size: string = 'original'): str
     return `https://image.tmdb.org/t/p/${size}${path}`;
 };
 
-// Helper for simple fetches
-const fetchCategory = async (endpoint: string, page: number = 1): Promise<MovieListResponse> => {
-    try {
-        const response = await tmdb.get(endpoint, { params: { page } });
-        return response.data;
-    } catch (error) {
-        console.error(`Error fetching ${endpoint}:`, error);
-        return { results: [], total_pages: 0, total_results: 0, page: 0 };
-    }
-};
-
-export const getNowPlayingMovies = (page: number = 1) => fetchCategory('/movie/now_playing', page);
-export const getUpcomingMovies = (page: number = 1) => fetchCategory('/movie/upcoming', page);
-export const getTopRatedMovies = (page: number = 1) => fetchCategory('/movie/top_rated', page);
-export const getCompanyMovies = async (companyId: number | string, page: number = 1): Promise<MovieListResponse> => {
-    try {
-        const response = await tmdb.get('/discover/movie', {
-            params: {
-                with_companies: companyId,
-                sort_by: 'popularity.desc',
-                page,
-                include_adult: false
-            }
-        });
-        return response.data;
-    } catch (error) {
-        console.error("Error fetching company movies:", error);
-        return { results: [], total_pages: 0, total_results: 0, page: 0 };
-    }
-};

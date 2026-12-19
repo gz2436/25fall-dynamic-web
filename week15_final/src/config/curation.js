@@ -83,11 +83,13 @@ export const WEEKLY_THEMES = [
     }
 ];
 
-// --- HOLIDAY RULES ---
+// --- ONE-OFF DATES ---
+// Full dates ('YYYY-MM-DD'), so a one-time event does not come back every year.
 export const MANUAL_OVERRIDES = {
-    // Exact Date Overrides
-    '11-26': 1084242, // Zootopia 2 (Premiere)
+    '2025-11-26': 1084242, // Zootopia 2 premiere
 };
+
+// --- HOLIDAY RULES (every year, by 'MM-DD') ---
 
 export const CALENDAR_RULES = {
     '01-01': { name: 'New Year', description: 'Fresh starts and new beginnings.', params: { with_keywords: '193630', sort_by: 'popularity.desc' } },
@@ -95,7 +97,6 @@ export const CALENDAR_RULES = {
     '10-31': { name: 'Halloween', description: 'Spooky selections for the season.', params: { with_genres: '27', with_keywords: '3335', sort_by: 'popularity.desc' } },
     '12-24': { name: 'Christmas Eve', description: 'Festive favorites.', params: { with_keywords: '207317', sort_by: 'popularity.desc' } },
     '12-25': { name: 'Christmas', description: 'Merry Christmas!', params: { with_keywords: '207317', sort_by: 'popularity.desc' } },
-    '06': { name: 'Pride Month', description: 'Celebrating LGBTQ+ stories.', params: { with_keywords: '158718', sort_by: 'popularity.desc' } },
 };
 
 

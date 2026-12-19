@@ -23,6 +23,9 @@ const GlitchLogo: React.FC<GlitchLogoProps> = ({ onClick, enableGlitch = true, c
                 clearInterval(intervalRef.current);
             }
         };
+        // Runs on mount / when enableGlitch flips; handleGlitch is recreated
+        // every render and must not retrigger the animation.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [enableGlitch]);
 
     const handleGlitch = (e?: React.MouseEvent) => {
@@ -56,7 +59,7 @@ const GlitchLogo: React.FC<GlitchLogoProps> = ({ onClick, enableGlitch = true, c
             // Calculate how many characters from the left should be resolved
             const resolvedCount = Math.floor((iteration / totalIterations) * originalText.length);
 
-            setLogoText(prev =>
+            setLogoText(() =>
                 originalText.split('').map((char, index) => {
                     if (index < resolvedCount) {
                         return originalText[index];
@@ -80,7 +83,7 @@ const GlitchLogo: React.FC<GlitchLogoProps> = ({ onClick, enableGlitch = true, c
     return (
         <button
             onClick={handleGlitch}
-            className={`block border border-white px-2 py-1 md:px-3 md:py-1.5 text-[10px] md:text-xs tracking-[0.2em] uppercase hover:bg-white hover:text-black transition-colors font-mono font-bold min-w-[120px] text-center ${className || ''}`}
+            className={`block border border-white px-2 py-1 md:px-3 md:py-1.5 text-[12px] md:text-xs tracking-[0.08em] uppercase hover:bg-white hover:text-black transition-colors font-mono font-bold min-w-[120px] text-center ${className || ''}`}
         >
             {logoText}
         </button>

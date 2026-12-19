@@ -1,9 +1,7 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import axios from 'axios'
-import fs from 'fs'
-import path from 'path'
 
 // Build a reusable TMDB proxy middleware for both dev + preview
 const createTmdbProxy = (apiKey) => {
@@ -101,44 +99,20 @@ const createTmdbProxy = (apiKey) => {
   return handler
 }
 
-// Helper to manually load env (Fail-safe)
-function getEnvManual() {
-  try {
-    const envPath = path.resolve(process.cwd(), '.env');
-    if (fs.existsSync(envPath)) {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      const vars = {};
-      content.split('\n').forEach(line => {
-        const [k, v] = line.split('=');
-        if (k && v) vars[k.trim()] = v.trim();
-      });
-      return vars;
-    }
-  } catch (e) {
-    console.error("Manual env load failed", e);
-  }
-  return {};
-}
-
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
-  // Load strategy: process.env (if set) > Manual .env parse
-  const manualEnv = getEnvManual();
-  const apiKey = process.env.VITE_TMDB_API_KEY || manualEnv.VITE_TMDB_API_KEY;
+  // The key is only needed by the local /api/tmdb proxy (dev + preview).
+  // `vite build` and `vitest` never call TMDB, so they must not require it.
+  const env = loadEnv(mode, process.cwd(), '')
+  const apiKey = env.TMDB_API_KEY || env.VITE_TMDB_API_KEY
 
-  // DX: Startup Validation (Fail Fast)
-  if (!apiKey) {
-    console.error("\n\n❌ [VITE PROXY] FATAL: VITE_TMDB_API_KEY is missing from .env");
-    console.error("   The server cannot start without a valid API key for the proxy.\n");
-    throw new Error("Missing VITE_TMDB_API_KEY");
+  // Without a local key, forward /api to the deployed proxy so `npm run dev`
+  // still works on a fresh clone. Override with DAILY_FILM_API_ORIGIN.
+  const fallbackOrigin = env.DAILY_FILM_API_ORIGIN || 'https://dailyfilm.vercel.app'
+  const proxyMiddleware = apiKey ? createTmdbProxy(apiKey) : null
+  const fallbackProxy = apiKey ? undefined : {
+    '/api': { target: fallbackOrigin, changeOrigin: true },
   }
-
-  console.log("--- VITE PROXY SETUP ---");
-  console.log("API Key loaded: OK");
-  console.log("Memory Cache: Enabled");
-  console.log("------------------------");
-
-  const proxyMiddleware = createTmdbProxy(apiKey);
 
   return {
     plugins: [
@@ -147,12 +121,15 @@ export default defineConfig(({ mode }) => {
       {
         name: 'tmdb-proxy-middleware',
         configureServer(server) {
-          server.middlewares.use(proxyMiddleware);
+          if (proxyMiddleware) server.middlewares.use(proxyMiddleware)
+          else server.config.logger.warn(`[tmdb] No TMDB key in .env, proxying /api to ${fallbackOrigin}`)
         },
         configurePreview(server) {
-          server.middlewares.use(proxyMiddleware);
+          if (proxyMiddleware) server.middlewares.use(proxyMiddleware)
         }
       }
     ],
+    server: { proxy: fallbackProxy },
+    preview: { proxy: fallbackProxy },
   }
 })

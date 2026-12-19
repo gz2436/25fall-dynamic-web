@@ -1,6 +1,9 @@
-import React, { useState, MouseEvent, KeyboardEvent } from 'react';
+import React, { useState, MouseEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { toDateKey } from '../utils/date';
+
+const toUtcDay = (d: Date) => new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
 
 interface CalendarDropdownProps {
     isOpen: boolean;
@@ -12,18 +15,19 @@ interface CalendarDropdownProps {
 
 const CalendarDropdown = ({
     isOpen,
-    onClose,
     onDateSelect,
     availableDates,
     currentDate
 }: CalendarDropdownProps) => {
-    const [viewDate, setViewDate] = useState<Date>(currentDate || new Date());
+    // The grid works in UTC dates; `currentDate` and `availableDates` are local
+    // calendar days, so convert by Y/M/D, never by instant.
+    const [viewDate, setViewDate] = useState<Date>(() => toUtcDay(currentDate || new Date()));
     const [viewMode, setViewMode] = useState<'days' | 'months' | 'years'>('days');
 
     // Sync viewDate with currentDate when calendar opens
     React.useEffect(() => {
         if (isOpen && currentDate) {
-            setViewDate(currentDate);
+            setViewDate(toUtcDay(currentDate));
             setViewMode('days'); // Reset to days view on open
         }
     }, [isOpen, currentDate]);
@@ -78,9 +82,9 @@ const CalendarDropdown = ({
         for (let i = 1; i <= daysInMonth; i++) {
             const date = new Date(Date.UTC(viewDate.getUTCFullYear(), viewDate.getUTCMonth(), i));
             const dateString = date.toISOString().split('T')[0];
-            const availableIndex = availableDates.findIndex(d => d.toISOString().split('T')[0] === dateString);
+            const availableIndex = availableDates.findIndex(d => toDateKey(d) === dateString);
             const isAvailable = availableIndex !== -1;
-            const isSelected = currentDate ? currentDate.toISOString().split('T')[0] === dateString : false;
+            const isSelected = currentDate ? toDateKey(currentDate) === dateString : false;
 
             days.push(
                 <div key={i} className="flex items-center justify-center w-6 h-6">
@@ -90,7 +94,7 @@ const CalendarDropdown = ({
                             e.stopPropagation();
                             if (isAvailable) onDateSelect(availableIndex);
                         }}
-                        className={`w-full h-full flex items-center justify-center text-[10px] font-mono transition-all rounded-full
+                        className={`w-full h-full flex items-center justify-center text-[12px] font-sans transition-all rounded-full
                             ${isSelected ? 'bg-white text-black font-bold' : ''}
                             ${!isSelected && isAvailable ? 'text-white hover:bg-white/20 cursor-pointer border border-transparent hover:border-white/30' : ''}
                             ${!isSelected && !isAvailable ? 'text-white/10 cursor-default' : ''}
@@ -105,7 +109,7 @@ const CalendarDropdown = ({
             <>
                 <div className="grid grid-cols-7 mb-2 text-center">
                     {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => (
-                        <div key={i} className="text-[10px] text-white/40 font-bold font-mono">{d}</div>
+                        <div key={i} className="text-[12px] text-white/62 font-bold font-sans">{d}</div>
                     ))}
                 </div>
                 <div className="grid grid-cols-7 gap-1 place-items-center">
@@ -124,7 +128,7 @@ const CalendarDropdown = ({
                     <button
                         key={m}
                         onClick={(e) => { e.stopPropagation(); handleMonthSelect(i); }}
-                        className={`p-2 text-[10px] font-mono uppercase tracking-widest rounded hover:bg-white/20 transition-colors ${viewDate.getUTCMonth() === i ? 'bg-white/10 text-white font-bold' : 'text-white/60'}`}
+                        className={`p-2 text-[12px] font-mono uppercase tracking-[0.06em] rounded hover:bg-white/20 transition-colors ${viewDate.getUTCMonth() === i ? 'bg-white/10 text-white font-bold' : 'text-white/60'}`}
                     >
                         {m}
                     </button>
@@ -147,7 +151,7 @@ const CalendarDropdown = ({
                     <button
                         key={y}
                         onClick={(e) => { e.stopPropagation(); handleYearSelect(y); }}
-                        className={`p-2 text-[10px] font-mono uppercase tracking-widest rounded hover:bg-white/20 transition-colors ${currentYear === y ? 'bg-white/10 text-white font-bold' : 'text-white/60'}`}
+                        className={`p-2 text-[12px] font-mono uppercase tracking-[0.06em] rounded hover:bg-white/20 transition-colors ${currentYear === y ? 'bg-white/10 text-white font-bold' : 'text-white/60'}`}
                     >
                         {y}
                     </button>
@@ -170,6 +174,7 @@ const CalendarDropdown = ({
         <AnimatePresence>
             {isOpen && (
                 <motion.div
+                    data-overlay
                     initial="hidden"
                     animate="visible"
                     exit="exit"
@@ -189,21 +194,21 @@ const CalendarDropdown = ({
                         <div className="flex justify-between items-center mb-4">
                             <button
                                 onClick={handlePrev}
-                                className="p-1 hover:bg-white/10 rounded-full transition-colors text-white/50 hover:text-white"
+                                className="p-1 hover:bg-white/10 rounded-full transition-colors text-white/62 hover:text-white"
                                 aria-label="Previous"
                             >
                                 <ChevronLeft className="h-3 w-3" />
                             </button>
                             <button
                                 onClick={handleHeaderClick}
-                                className="text-[10px] font-bold tracking-[0.2em] uppercase font-mono text-white hover:text-white/70 transition-colors"
+                                className="text-[12px] font-bold tracking-[0.08em] uppercase font-mono text-white hover:text-white/70 transition-colors"
                                 aria-label={`Change view, currently ${viewMode}`}
                             >
                                 {getHeaderText()}
                             </button>
                             <button
                                 onClick={handleNext}
-                                className="p-1 hover:bg-white/10 rounded-full transition-colors text-white/50 hover:text-white"
+                                className="p-1 hover:bg-white/10 rounded-full transition-colors text-white/62 hover:text-white"
                                 aria-label="Next"
                             >
                                 <ChevronRight className="h-3 w-3" />

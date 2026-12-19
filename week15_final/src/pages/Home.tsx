@@ -1,40 +1,27 @@
-import React, { useEffect, useState, useLayoutEffect, useMemo, MouseEvent, KeyboardEvent } from 'react';
-
-// Force Refresh 3 (Removed comment)
-import BionicText from '../components/BionicText'; // Import without extension if possible, or matches
-import { getCuratedMovies, discoverMovies, getImageUrl } from '../services/tmdbClient';
-import { recommendationEngine } from '../services/recommendationEngine';
-
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import React, { useEffect, useState, useLayoutEffect, useMemo, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Link, useLocation } from 'react-router-dom';
 import { ArrowRight, ChevronLeft, ChevronRight, Layers, Aperture, Film, Mic2 } from 'lucide-react';
+import { motion } from 'framer-motion';
+
+import { getImageUrl } from '../services/tmdbClient';
+import { useDailyPick, useMovieDetail, prefetchDay, forgetPick, heroImageSrc, preloadImage } from '../hooks/useDailyPick';
+import { toDateKey, fromDateKey, parseTmdbDate } from '../utils/date';
+import { cleanReviewText } from '../utils/reviewText';
 
 import AnalysisGrid from '../components/home/AnalysisGrid.tsx';
 import HomeHero from '../components/home/HomeHero.tsx';
 import DailyContextSidebar from '../components/home/DailyContextSidebar.tsx';
 import ImageWithFallback from '../components/ImageWithFallback.tsx';
 import ExpandableSection from '../components/home/ExpandableText.tsx';
+import PageLoader from '../components/PageLoader.tsx';
+import HeroDayNav, { usePreciseHover } from '../components/home/HeroDayNav.tsx';
 
-import { motion } from 'framer-motion';
-// Removed unused useScrollRestoration if not used? It was imported in JSX
-// import useScrollRestoration from '../hooks/useScrollRestoration';
-// Wait, hook logic was inline: useLayoutEffect.
-// Let's keep imports clean.
-
-import { useMovie } from '../hooks/useMovies';
-// useEngagement is internal to HomeHero, but Home acts as parent? No HomeHero uses it.
-// Home uses useMovie.
-import { Movie } from '../types/tmdb';
-
-interface MovieCandidate extends Partial<Movie> {
-    source?: string;
-    recommendationContext?: {
-        name: string;
-        description: string;
-    };
-}
+// First day of the archive the calendar and the back arrow can reach.
+const ARCHIVE_START = new Date(2025, 0, 1);
+const DAY_MS = 1000 * 60 * 60 * 24;
 
 const Home: React.FC = () => {
-    const navigate = useNavigate();
     const location = useLocation();
 
     // Handle explicit scroll reset (e.g. clicking DAILY_FILM logo)
@@ -46,34 +33,8 @@ const Home: React.FC = () => {
         }
     }, [location.state]);
 
-    // Random Nav Logic
-    const handleRandomNavigation = async (e: MouseEvent | React.KeyboardEvent) => {
-        e.preventDefault();
-        try {
-            const randomPage = Math.floor(Math.random() * 5) + 1;
-            const response = await getCuratedMovies(randomPage);
-            const movies = response.results || [];
-            if (movies && movies.length > 0) {
-                const randomMovie = movies[Math.floor(Math.random() * movies.length)];
-                navigate(`/movie/${randomMovie.id}`, { state: { category: 'random' } });
-                window.scrollTo(0, 0);
-            }
-        } catch (e) {
-            console.error(e);
-        }
-    };
-
-    // Cache for daily movies: { 'YYYY-MM-DD': movieData }
-    const [dailyCache, setDailyCache] = useState<Record<string, MovieCandidate>>({});
+    const queryClient = useQueryClient();
     const [currentIndex, setCurrentIndex] = useState(0);
-
-    // Replacement for currentMovieDetail + loading
-    const [candidateId, setCandidateId] = useState<number | null>(null);
-    const [candidateContext, setCandidateContext] = useState<MovieCandidate | null>(null);
-    const [loading, setLoading] = useState(true); // Still needed for selection phase
-    const [errorCode, setErrorCode] = useState<string | null>(null);
-
-
 
     // Responsive Date Formatting
     const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
@@ -83,138 +44,88 @@ const Home: React.FC = () => {
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
-    // Date Logic (Local Time)
-    const startDate = new Date('2025-01-01T00:00:00');
-    const now = new Date();
-    // Reset to start of day in local time to avoid time comparison issues
-    now.setHours(0, 0, 0, 0);
+    // Dates are the visitor's local calendar days (see utils/date.ts).
+    const todayKey = toDateKey(new Date());
+    const latestDate = useMemo(() => fromDateKey(todayKey), [todayKey]);
+    const maxIndex = useMemo(
+        () => Math.max(0, Math.round((latestDate.getTime() - ARCHIVE_START.getTime()) / DAY_MS)),
+        [latestDate]
+    );
 
-    // Ensure we don't go back before a baseline if needed, but mostly rely on 'now'
-    const targetToday = new Date('2025-12-02T00:00:00');
-    // Finals Day Logic:
-    // 1. Early Access: If today is Dec 8, allow jump to Dec 9.
-    // 2. Time Freeze: If today is AFTER Dec 9, stay on Dec 9 (The Final Chapter is the end).
-    const finalsDay = new Date('2025-12-09T00:00:00');
-    // Reset hours for accurate comparison
-    const nowCheck = new Date(now);
-    nowCheck.setHours(0, 0, 0, 0);
-
-    // Logic:
-    // If it's Dec 8, we want to simulate Dec 9 availability (Early Access).
-    // If it's Dec 10+, we want to CLAMP it to Dec 9.
-
-    if (nowCheck.getFullYear() === 2025 && nowCheck.getMonth() === 11) {
-        if (nowCheck.getDate() === 8) {
-            // Early Access
-            now.setDate(9);
-        }
-    }
-
-    const latestDate = now > targetToday ? now : targetToday;
-
-    // Generate Available Dates (Memoized)
+    // Archive: every day from today back to ARCHIVE_START, newest first.
     const availableDates = useMemo(() => {
         const dates: Date[] = [];
-        let d = new Date(latestDate);
-        // Safety break to prevent infinite loop if startDate is future
-        const effectiveStartDate = startDate > latestDate ? latestDate : startDate;
-
-        while (d >= effectiveStartDate) {
-            dates.push(new Date(d));
-            d.setDate(d.getDate() - 1);
+        for (let i = 0; i <= maxIndex; i++) {
+            dates.push(new Date(latestDate.getFullYear(), latestDate.getMonth(), latestDate.getDate() - i));
         }
         return dates;
-    }, [latestDate, startDate]);
+    }, [latestDate, maxIndex]);
 
-    // Calculate display date
-    const displayDate = new Date(latestDate);
-    displayDate.setDate(latestDate.getDate() - currentIndex);
-    const dateKey = displayDate.toISOString().split('T')[0];
+    const displayDate = availableDates[currentIndex] ?? latestDate;
+    const dateKey = toDateKey(displayDate);
 
     const dateString = isMobile
         ? displayDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit' })
         : displayDate.toLocaleDateString('en-US', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }).toUpperCase();
 
-    // Fetch Movie for Current Date (Or Mood)
-    useEffect(() => {
-        const fetchDailyMovie = async () => {
-            setLoading(true);
-            try {
-                let movieCandidate: MovieCandidate | undefined;
+    // 1. Which film for this date (engine, cached per date)
+    // 2. Its full details
+    // React Query keys both by date / id, so a slow answer for a day the
+    // visitor already left can no longer replace the current day's film.
+    const pickQuery = useDailyPick(dateKey);
+    const detailQuery = useMovieDetail(pickQuery.data?.id);
 
-
-
-                // Priority 2: Cache or Rec Engine (Standard Flow)
-                // Ask Recommendation Engine
-                if (dailyCache[dateKey]) {
-                    movieCandidate = dailyCache[dateKey];
-                } else {
-                    const recMovie = await recommendationEngine.getDailyMovie(displayDate) as MovieCandidate;
-                    movieCandidate = recMovie;
-
-                    if (movieCandidate) {
-                        setDailyCache(prev => ({ ...prev, [dateKey]: movieCandidate! }));
-                    }
-                }
-
-                if (!movieCandidate) {
-                    setErrorCode("NO_MOVIE_SELECTED");
-                    return;
-                }
-
-                // Set candidate ID to trigger the useMovie hook
-                if (movieCandidate.id) setCandidateId(movieCandidate.id);
-
-                // Store context for merging later
-                setCandidateContext({
-                    source: movieCandidate.source,
-                    recommendationContext: movieCandidate.recommendationContext
-                });
-
-            } catch (err) {
-                console.error("Daily Movie Selection Error:", err);
-                setErrorCode("ENGINE_FAILURE");
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        fetchDailyMovie();
-    }, [dateKey]);
-
-    // React Query: Fetch Full Details for the selected candidate
-    // Cast null ID to skip query (enabled: false)
-    const { data: movieDetail, isLoading: isDetailLoading, error: detailError } = useMovie(candidateId || 0);
-    // Note: useMovie has enabled: !!id, so passing 0 is fine/safe.
-
-    // Merge Context into Detail
     const finalMovie = useMemo(() => {
-        if (!movieDetail) return null;
+        if (!detailQuery.data || !pickQuery.data) return null;
         return {
-            ...movieDetail,
-            source: candidateContext?.source,
-            recommendationContext: candidateContext?.recommendationContext
+            ...detailQuery.data,
+            source: pickQuery.data.source,
+            recommendationContext: pickQuery.data.recommendationContext
         };
-    }, [movieDetail, candidateContext]);
+    }, [detailQuery.data, pickQuery.data]);
 
-    // Unified Loading/Error State
-    const isLoading = loading || (!!candidateId && isDetailLoading);
-    const error = errorCode || (detailError ? "DETAILS_FETCH_FAILED" : null);
+    const error = pickQuery.isError ? 'NO_MOVIE_SELECTED' : detailQuery.isError ? 'DETAILS_FETCH_FAILED' : null;
 
-    // PERSISTENCE VISUAL LOGIC (Prevents unmounting/flashing)
-    const [displayedMovie, setDisplayedMovie] = useState<any | null>(null);
-
+    // If the stored film for this day cannot be loaded, pick again on reload.
     useEffect(() => {
-        if (finalMovie && !isLoading) {
-            setDisplayedMovie(finalMovie);
-        }
-    }, [finalMovie, isLoading]);
+        if (detailQuery.isError) forgetPick(dateKey);
+    }, [detailQuery.isError, dateKey]);
 
-    // Use displayedMovie if loading, otherwise live finalMovie
-    const activeMovie = finalMovie || displayedMovie;
+    // The film on screen. A new day's film replaces it only once its hero
+    // image is decoded, so the switch never fades into an empty frame; until
+    // then the previous film stays (dimmed, see `pending`).
+    // `direction` is -1 for an earlier day (enters from the left), 1 for a later one.
+    const [shown, setShown] = useState<{ movie: typeof finalMovie; index: number; direction: 1 | -1 }>(
+        { movie: null, index: 0, direction: 1 }
+    );
+    // First film of the visit (or back from a film page with data cached):
+    // show it in this render, so the loader never flashes for a frame.
+    if (!shown.movie && finalMovie) setShown({ movie: finalMovie, index: currentIndex, direction: 1 });
+    useEffect(() => {
+        if (!shown.movie || !finalMovie || finalMovie === shown.movie) return;
+        let cancelled = false;
+        const index = currentIndex;
+        const reveal = () => {
+            if (cancelled) return;
+            setShown(prev => ({ movie: finalMovie, index, direction: index > prev.index ? -1 : 1 }));
+        };
+        preloadImage(heroImageSrc(finalMovie, isMobile)).then(reveal);
+        return () => { cancelled = true; };
+    }, [finalMovie, shown.movie, currentIndex, isMobile]);
+
+    const activeMovie = shown.movie;
+    const pending = !!activeMovie && shown.index !== currentIndex;
+
+    // Warm up both neighbouring days once the current one is on screen.
+    useEffect(() => {
+        if (!activeMovie || pending) return;
+        for (const i of [currentIndex + 1, currentIndex - 1]) {
+            const date = availableDates[i];
+            if (date) prefetchDay(queryClient, toDateKey(date), isMobile);
+        }
+    }, [activeMovie, pending, currentIndex, availableDates, queryClient, isMobile]);
 
     const handlePrev = () => {
-        const maxIndex = Math.floor((latestDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
         if (currentIndex < maxIndex) {
             setCurrentIndex(prev => prev + 1);
         }
@@ -226,6 +137,25 @@ const Home: React.FC = () => {
         }
     };
 
+    // Day switching: cursor-following button, swipe, trackpad and arrow keys.
+    // With a mouse, the hero halves take over; the edge strips stay for keyboard and screen readers.
+    const preciseHover = usePreciseHover();
+    const heroRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+            const el = document.activeElement;
+            if (el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+            if (document.querySelector('[data-overlay]')) return; // calendar, trailer or share open
+            e.preventDefault();
+            setCurrentIndex(prev => (e.key === 'ArrowLeft' ? Math.min(prev + 1, maxIndex) : Math.max(prev - 1, 0)));
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [maxIndex]);
+
     const handleDateSelect = (index: number) => {
         setCurrentIndex(index);
     };
@@ -234,7 +164,7 @@ const Home: React.FC = () => {
 
     if (error) {
         return (
-            <div className="min-h-screen bg-black flex flex-col items-center justify-center text-white font-mono space-y-4">
+            <div className="min-h-screen bg-black flex flex-col items-center justify-center text-white font-sans space-y-4">
                 <div className="text-red-500 text-xl font-bold">SYSTEM_ERROR: {error}</div>
                 <button
                     onClick={() => window.location.reload()}
@@ -247,12 +177,9 @@ const Home: React.FC = () => {
     }
 
     // Only show full loading screen if we have NO movie to show at all (Initial Load)
+    // First visit: nothing to keep on screen yet.
     if (!activeMovie) {
-        return (
-            <div className="min-h-screen bg-black flex items-center justify-center text-white font-mono animate-pulse">
-                {/* Silent Loading */}
-            </div>
-        );
+        return <PageLoader />;
     }
 
     const movie = activeMovie;
@@ -261,24 +188,19 @@ const Home: React.FC = () => {
     // Dynamic Coordinates
     // const lat = movie ? (movie.id % 90).toFixed(4) : '00.0000';
     // const lon = movie ? (movie.id % 180).toFixed(4) : '00.0000';
-    const dir = movie?.credits?.crew?.find((c: any) => c.job === 'Director')?.name || 'UNKNOWN';
+    const dir = movie?.credits?.crew?.find((c) => c.job === 'Director')?.name || 'UNKNOWN';
 
     // Smart Review Selection Logic
     const selectedReview = (() => {
         if (!movie.reviews?.results?.length) return null;
 
-        const clean = (text: string) => text
-            .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
-            .replace(/https?:\/\/\S+/g, '')
-            .replace(/FULL SPOILER-FREE REVIEW @/i, '')
-            .replace(/Rating:\s*[A-Z+-]+\s*"?/i, '')
-            .replace(/^["\s]+/, '');
+        const clean = cleanReviewText;
 
-        const candidates = movie.reviews.results.map((r: any) => ({ ...r, cleanContent: clean(r.content) }));
+        const candidates = movie.reviews.results.map((r) => ({ ...r, cleanContent: clean(r.content) }));
 
-        let best = candidates.find((r: any) => r.cleanContent.length >= 150 && r.cleanContent.length <= 800);
+        let best = candidates.find((r) => r.cleanContent.length >= 150 && r.cleanContent.length <= 800);
         if (!best) {
-            best = candidates.find((r: any) => r.cleanContent.length >= 150);
+            best = candidates.find((r) => r.cleanContent.length >= 150);
         }
         return best || null;
     })();
@@ -290,7 +212,7 @@ const Home: React.FC = () => {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.6, ease: "easeInOut" }}
-            className="min-h-screen bg-[#080808] text-white font-mono selection:bg-white selection:text-black leading-relaxed"
+            className="min-h-screen bg-[#080808] text-white font-sans selection:bg-white selection:text-black leading-relaxed"
         >
 
             {/* Navigation - Left (Prev) */}
@@ -300,7 +222,7 @@ const Home: React.FC = () => {
                 onClick={handlePrev}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handlePrev(); }}
                 aria-label="Previous Day"
-                className={`fixed inset-y-0 left-0 w-16 min-[2050px]:w-[calc(50vw-960px)] z-30 flex items-center justify-center group cursor-pointer md:hover:bg-white/5 transition-colors outline-none focus-visible:bg-white/10 pointer-events-none md:pointer-events-auto ${currentIndex >= Math.floor((latestDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) ? 'hidden' : ''}`}
+                className={`fixed inset-y-0 left-0 w-16 min-[2050px]:w-[calc(50vw-960px)] z-30 flex items-center justify-center group cursor-pointer md:hover:bg-white/5 transition-colors outline-none focus-visible:bg-white/10 pointer-events-none ${preciseHover ? '' : 'md:pointer-events-auto'} ${currentIndex >= maxIndex ? 'hidden' : ''}`}
             >
                 <ChevronLeft className="hidden md:block text-white opacity-0 group-hover:opacity-100 transition-opacity h-8 w-8" />
             </div>
@@ -313,24 +235,29 @@ const Home: React.FC = () => {
                     onClick={handleNext}
                     onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleNext(); }}
                     aria-label="Next Day"
-                    className="fixed inset-y-0 right-0 w-16 min-[2050px]:w-[calc(50vw-960px)] z-30 flex items-center justify-center group cursor-pointer md:hover:bg-white/5 transition-colors outline-none focus-visible:bg-white/10 pointer-events-none md:pointer-events-auto"
+                    className={`fixed inset-y-0 right-0 w-16 min-[2050px]:w-[calc(50vw-960px)] z-30 flex items-center justify-center group cursor-pointer md:hover:bg-white/5 transition-colors outline-none focus-visible:bg-white/10 pointer-events-none ${preciseHover ? '' : 'md:pointer-events-auto'}`}
                 >
                     <ChevronRight className="hidden md:block text-white opacity-0 group-hover:opacity-100 transition-opacity h-8 w-8" />
                 </div>
             )}
 
             {/* SECTION 1: THE COVER (100vh) */}
+            <HeroDayNav heroRef={heroRef} canPrev={currentIndex < maxIndex} canNext={!isToday} onPrev={handlePrev} onNext={handleNext} />
+            {/* pan-y: vertical scrolling stays native, horizontal swipes reach HeroDayNav */}
+            <div ref={heroRef} className="touch-pan-y">
             <HomeHero
                 movie={movie}
-                currentIndex={currentIndex}
                 setCurrentIndex={setCurrentIndex}
                 dateString={dateString}
                 availableDates={availableDates}
                 displayDate={displayDate}
                 handleDateSelect={handleDateSelect}
-                handleRandomNavigation={handleRandomNavigation}
                 dir={dir}
+                filmDate={availableDates[shown.index] ?? displayDate}
+                direction={shown.direction}
+                pending={pending}
             />
+            </div>
 
 
             {/* SECTION 2: BEHIND THE STORY */}
@@ -343,8 +270,6 @@ const Home: React.FC = () => {
                     {/* Right: Content */}
                     <div className="md:col-span-9 space-y-12 md:space-y-24 relative z-10">
 
-                        {/* Background Overlay (Topographic / Grid) */}
-                        <div className="absolute inset-0 pointer-events-none opacity-[0.03] bg-[url('https://grainy-gradients.vercel.app/noise.svg')] mix-blend-overlay" />
 
                         {/* The Hook (Kinetic Typography) */}
                         {/* The Hook (Kinetic Typography) */}
@@ -357,7 +282,7 @@ const Home: React.FC = () => {
                                 </div>
                                 {selectedReview && (
                                     <div className="text-right mt-4">
-                                        <span className="text-[10px] uppercase tracking-widest text-[#00ff41] font-mono border-b border-[#00ff41]/30 pb-1">
+                                        <span className="text-[12px] uppercase tracking-[0.06em] text-[#00ff41] font-mono border-b border-[#00ff41]/30 pb-1">
                                             // INTELLIGENCE_SOURCE: {selectedReview.author}
                                         </span>
                                     </div>
@@ -370,14 +295,14 @@ const Home: React.FC = () => {
                             <AnalysisGrid title="THEMATIC_INDEX" icon={Layers} className="h-full">
                                 <div className="space-y-4">
                                     <div>
-                                        <div className="text-[10px] text-white/40 mb-1">PRIMARY_GENRES</div>
-                                        <div className="text-white font-bold">{movie.genres?.map((g: any) => g.name).join(' / ') || 'N/A'}</div>
+                                        <div className="text-[12px] text-white/62 mb-1">PRIMARY_GENRES</div>
+                                        <div className="text-white font-bold">{movie.genres?.map((g) => g.name).join(' / ') || 'N/A'}</div>
                                     </div>
                                     <div>
-                                        <div className="text-[10px] text-white/40 mb-1">KEY_KEYWORDS</div>
+                                        <div className="text-[12px] text-white/62 mb-1">KEY_KEYWORDS</div>
                                         <div className="flex flex-wrap gap-2">
-                                            {movie.keywords?.keywords?.slice(0, 5).map((k: any) => (
-                                                <span key={k.id} className="bg-white/10 px-2 py-0.5 text-[10px] uppercase rounded-sm border border-white/5">{k.name}</span>
+                                            {movie.keywords?.keywords?.slice(0, 5).map((k) => (
+                                                <span key={k.id} className="bg-white/10 px-2 py-0.5 text-[12px] uppercase rounded-sm border border-white/5 font-mono">{k.name}</span>
                                             ))}
                                         </div>
                                     </div>
@@ -389,15 +314,15 @@ const Home: React.FC = () => {
                                     {/* Top: Score & Verification */}
                                     <div className="flex items-center justify-between gap-4">
                                         <div className="flex flex-col justify-center">
-                                            <div className="text-[10px] text-[#00ff41] font-bold tracking-wider mb-0.5">GLOBAL_RESONANCE</div>
-                                            <div className="text-[10px] text-white/40 font-mono">
+                                            <div className="text-[12px] text-[#00ff41] font-bold tracking-wider mb-0.5">GLOBAL_RESONANCE</div>
+                                            <div className="text-[12px] text-white/62 font-sans">
                                                 Based on <span className="text-white">{movie.vote_count}</span> Verified Logged Votes
                                             </div>
                                         </div>
                                         <div className="relative flex-shrink-0 flex items-center justify-end">
                                             <div className="text-4xl font-black text-white flex items-start gap-1 z-10 relative">
                                                 {movie.vote_average?.toFixed(1)}
-                                                <span className="text-[10px] text-white/40 font-normal mt-1">/10</span>
+                                                <span className="text-[12px] text-white/62 font-normal mt-1">/10</span>
                                             </div>
                                             <div className="absolute right-0 bottom-0 top-0 w-full flex items-end justify-between gap-1 opacity-30 pointer-events-none mix-blend-screen">
                                                 <div className="w-1 h-[30%] bg-[#00ff41]/20"></div>
@@ -412,7 +337,7 @@ const Home: React.FC = () => {
 
                                     {/* Bottom: Trend Index (Pushed Down) */}
                                     <div>
-                                        <div className="text-[10px] text-white/40 mb-2 flex justify-between">
+                                        <div className="text-[12px] text-white/62 mb-2 flex justify-between">
                                             <span>TREND_INDEX</span>
                                             <span className="text-white">{movie.popularity?.toFixed(0)} PTS</span>
                                         </div>
@@ -436,15 +361,15 @@ const Home: React.FC = () => {
                                 <AnalysisGrid title={isMobile ? "FINANCIAL_DATA" : "FINANCIAL_INTELLIGENCE"} icon={Mic2} className="h-full">
                                     <div className="space-y-4 h-full flex flex-col justify-center">
                                         <div className="flex justify-between border-b border-white/5 pb-2 border-dashed">
-                                            <span className="text-white/40 text-[10px]">BUDGET</span>
+                                            <span className="text-white/62 text-[12px]">BUDGET</span>
                                             <span className="text-right font-bold text-xs">{movie.budget > 0 ? `$${(movie.budget / 1000000).toFixed(1)}M` : 'CLASSIFIED'}</span>
                                         </div>
                                         <div className="flex justify-between border-b border-white/5 pb-2 border-dashed">
-                                            <span className="text-white/40 text-[10px]">REVENUE</span>
+                                            <span className="text-white/62 text-[12px]">REVENUE</span>
                                             <span className="text-right font-bold text-xs">{movie.revenue > 0 ? `$${(movie.revenue / 1000000).toFixed(1)}M` : 'N/A'}</span>
                                         </div>
                                         <div className="flex justify-between border-b-0 pb-0">
-                                            <span className="text-white/40 text-[10px]">ROI_INDEX</span>
+                                            <span className="text-white/62 text-[12px]">ROI_INDEX</span>
                                             <span className={`text-right font-bold text-xs ${movie.revenue > movie.budget ? 'text-[#00ff41]' : 'text-red-500'}`}>
                                                 {movie.budget > 0 && movie.revenue > 0
                                                     ? `${((movie.revenue - movie.budget) / movie.budget * 100).toFixed(0)}%`
@@ -458,16 +383,16 @@ const Home: React.FC = () => {
                             <AnalysisGrid title="PRODUCTION_DATA" icon={Film} className="h-full">
                                 <div className="space-y-4 h-full flex flex-col justify-center">
                                     <div className="flex justify-between border-b border-white/5 pb-2 border-dashed">
-                                        <span className="text-white/40 text-[10px]">STUDIO</span>
+                                        <span className="text-white/62 text-[12px]">STUDIO</span>
                                         <span className="text-right font-bold text-xs max-w-[60%] truncate">{movie.production_companies?.[0]?.name || 'INDEPENDENT'}</span>
                                     </div>
                                     <div className="flex justify-between border-b border-white/5 pb-2 border-dashed">
-                                        <span className="text-white/40 text-[10px]">RELEASE_DATE</span>
-                                        <span className="text-right font-bold text-xs">{new Date(movie.release_date).toLocaleDateString('en-US', { dateStyle: 'medium' }).toUpperCase()}</span>
+                                        <span className="text-white/62 text-[12px]">RELEASE_DATE</span>
+                                        <span className="text-right font-bold text-xs">{parseTmdbDate(movie.release_date)?.toLocaleDateString('en-US', { dateStyle: 'medium' }).toUpperCase() || 'TBA'}</span>
                                     </div>
                                     <div className="flex justify-between border-b-0 pb-0">
-                                        <span className="text-white/40 text-[10px]">STATUS</span>
-                                        <span className="text-right font-bold text-xs text-[#00ff41] uppercase">{movie.status}</span>
+                                        <span className="text-white/62 text-[12px]">STATUS</span>
+                                        <span className="text-right font-bold text-xs text-[#00ff41] uppercase font-mono">{movie.status}</span>
                                     </div>
                                 </div>
                             </AnalysisGrid>
@@ -475,14 +400,14 @@ const Home: React.FC = () => {
 
                         {/* Section 3: Cross Reference (Film Strip) */}
                         <div className="border-t border-white/10 pt-12">
-                            <div className="flex items-center gap-2 text-white/50 uppercase tracking-wider text-[10px] font-bold font-mono mb-8">
-                                <div className="h-4 w-4 border border-white/50 flex items-center justify-center text-[8px]">X</div>
+                            <div className="flex items-center gap-2 text-white/62 uppercase tracking-wider text-[12px] font-bold font-mono mb-8">
+                                <div className="h-4 w-4 border border-white/50 flex items-center justify-center text-[12px]">X</div>
                                 CROSS_REFERENCE_DATABASE
                             </div>
 
                             {/* Film Strip Container */}
                             <div className="flex overflow-x-auto gap-4 pb-8 scrollbar-hide snap-x">
-                                {movie.similar?.results?.slice(0, 6).map((sim: any) => (
+                                {movie.similar?.results?.slice(0, 6).map((sim) => (
                                     <Link
                                         key={sim.id}
                                         to={`/movie/${sim.id}`}
@@ -497,13 +422,13 @@ const Home: React.FC = () => {
                                         />
                                         <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-transparent opacity-80" />
                                         <div className="absolute bottom-0 left-0 w-full p-3 transform translate-y-2 group-hover:translate-y-0 transition-transform">
-                                            <div className="text-[9px] font-bold text-white leading-tight uppercase line-clamp-2">{sim.title}</div>
-                                            <div className="text-[8px] text-[#00ff41] mt-1 opacity-0 group-hover:opacity-100 transition-opacity">ACCESS_FILE {`->`}</div>
+                                            <div className="text-[12px] font-bold text-white leading-tight uppercase line-clamp-2 font-mono">{sim.title}</div>
+                                            <div className="text-[12px] text-[#00ff41] mt-1 opacity-0 group-hover:opacity-100 transition-opacity">ACCESS_FILE {`->`}</div>
                                         </div>
                                     </Link>
                                 ))}
                                 {(!movie.similar?.results || movie.similar.results.length === 0) && (
-                                    <div className="w-full text-center py-12 text-white/30 text-xs font-mono uppercase border border-dashed border-white/10">NO_DATA_AVAILABLE</div>
+                                    <div className="w-full text-center py-12 text-white/62 text-xs font-mono uppercase border border-dashed border-white/10">NO_DATA_AVAILABLE</div>
                                 )}
                             </div>
                         </div>

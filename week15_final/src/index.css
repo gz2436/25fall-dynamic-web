@@ -1,9 +1,14 @@
 @import "tailwindcss";
+@theme {
+    /* Reading text in Inter; small uppercase labels in JetBrains Mono */
+    --font-sans: Inter, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 
 
 
 :root {
-    font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+    font-family: Inter, system-ui, sans-serif;
     line-height: 1.5;
     font-weight: 400;
 

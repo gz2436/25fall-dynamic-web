@@ -23,7 +23,7 @@ This repository serves as a comprehensive archive of coursework, assignments, an
 
 | Week | Project | Demo Link |
 |:---|:---|:---|
-| **Week 15** | Daily Movie | [![Final_Project](https://img.shields.io/badge/Final_Project-000000?style=for-the-badge&logo=vercel&logoColor=00ff41)](https://dailyfilm.vercel.app/) |
+| **Week 15** | Daily Film | [![Final_Project](https://img.shields.io/badge/Final_Project-000000?style=for-the-badge&logo=vercel&logoColor=00ff41)](https://dailyfilm.vercel.app/) |
 | **Week 13-14** | Art Collection | [![Art_Collection](https://img.shields.io/badge/Art_Collection-000000?style=for-the-badge&logo=react&logoColor=00ff41)](https://week13-14-art-collection.vercel.app/) |
 | **Week 10-12** | Todo v4 | [![Todo_App_v4](https://img.shields.io/badge/Todo_App_v4-000000?style=for-the-badge&logo=react&logoColor=00ff41)](https://week10-12-todo-app-v4.vercel.app/) |
 | **Week 10-12** | Todo v1 | [![Todo_App_v1](https://img.shields.io/badge/Todo_App_v1-000000?style=for-the-badge&logo=react&logoColor=00ff41)](https://week10-12-todo-app-v1.vercel.app/) |
@@ -71,9 +71,9 @@ The codebase is organized chronologically, reflecting the weekly curriculum and 
     *   Project: Art Collection Explorer.
 
 *   **Week 15: Final Project (DAILY_FILM)**
-    *   Culmination of the semester's learning.
-    *   A production-grade movie discovery platform built with React 19, Vite, and TMDb API.
-    *   Features include custom caching strategies, bionic reading, and industrial design aesthetics.
+    *   One film a day from TMDb, chosen by the date with a theme for each weekday.
+    *   Built with React 19, Vite and the TMDb API, with a Vercel function in front of TMDb.
+    *   Trimmed to the daily pick in December 2026; the course version is the `course-final-2025` tag.
 
 ## Author
 

@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 inject();
 
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {

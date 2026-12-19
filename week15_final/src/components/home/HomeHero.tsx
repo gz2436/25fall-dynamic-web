@@ -1,44 +1,123 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, Info, Plus, Check, Eye, Shuffle, Bookmark, Grid3x3, MoreVertical, X, ChevronUp, Menu } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion, type Variants } from 'framer-motion';
 import GlitchLogo from '../GlitchLogo';
 import CalendarDropdown from '../CalendarDropdown.tsx';
 import ImageWithFallback from '../ImageWithFallback';
 import SharePosterModal from '../share/SharePosterModal.tsx';
-import { getImageUrl } from '../../services/tmdbClient';
-import useEngagement from '../../hooks/useEngagement'; // Hook
+import { getImageUrl, getBackdropSrcSet, BACKDROP_HERO_SIZES } from '../../services/tmdbClient';
 
 import { Movie } from '../../types/tmdb';
+import { tmdbYear } from '../../utils/date';
 
 interface HomeHeroProps {
     movie: Movie;
-    currentIndex: number;
     setCurrentIndex: (index: number | ((prev: number) => number)) => void;
     dateString: string;
     availableDates: Date[];
+    /** The day being browsed (date label, calendar). */
     displayDate: Date;
+    /** The day of the film on screen; lags displayDate while the next film loads. */
+    filmDate: Date;
     handleDateSelect: (index: number) => void;
-    handleRandomNavigation: (e: React.MouseEvent | React.KeyboardEvent) => void;
     dir: string;
+    /** -1: the new film is an earlier day and comes in from the left; 1: from the right. */
+    direction: 1 | -1;
+    /** Another day is chosen and still loading; the current film is dimmed meanwhile. */
+    pending: boolean;
 }
+
+// Day switch: the new backdrop fades in over the old one, and the title
+// slides a short way in the direction of travel. Exit is quicker than entry.
+const EASE_OUT = [0.23, 1, 0.32, 1] as const;
+// If a backdrop never loads (error, very slow network), show it anyway after this
+const BACKDROP_WAIT_MS = 4000;
+const SLIDE_PX = 32;
+const titleVariants: Variants = {
+    enter: ({ direction, still }: { direction: number; still: boolean }) => ({ opacity: 0, x: still ? 0 : direction * SLIDE_PX }),
+    // starts just after the old title has mostly faded, so the two barely overlap
+    center: { opacity: 1, x: 0, transition: { duration: 0.35, delay: 0.05, ease: EASE_OUT } },
+    exit: ({ direction, still }: { direction: number; still: boolean }) => ({
+        opacity: 0,
+        x: still ? 0 : -direction * SLIDE_PX,
+        transition: { duration: 0.15, ease: EASE_OUT },
+    }),
+};
+
+type BackdropLayer = { movie: Movie; loaded: boolean };
+
+/**
+ * Stacked backdrops. A new film's image is added on top at opacity 0 and
+ * fades in once it has loaded; the layers under it are removed only after
+ * it is fully opaque, so the frame never shows the black page behind.
+ */
+const BackdropStack: React.FC<{ movie: Movie }> = ({ movie }) => {
+    const [layers, setLayers] = useState<BackdropLayer[]>([{ movie, loaded: false }]);
+    if (layers[layers.length - 1].movie.id !== movie.id) {
+        // at most the visible one, the one fading in, and the newest
+        setLayers([...layers.slice(-2), { movie, loaded: false }]);
+    }
+    const markLoaded = (id: number) =>
+        setLayers(ls => ls.map(l => (l.movie.id === id && !l.loaded ? { ...l, loaded: true } : l)));
+
+    const topId = layers[layers.length - 1].movie.id;
+    useEffect(() => {
+        const timer = setTimeout(() => markLoaded(topId), BACKDROP_WAIT_MS);
+        return () => clearTimeout(timer);
+    }, [topId]);
+
+    return (
+        <>
+            {layers.map((layer, i) => (
+                <motion.div
+                    key={layer.movie.id}
+                    className="absolute inset-0 z-0"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: layer.loaded ? 1 : 0 }}
+                    transition={{ duration: 0.35, ease: EASE_OUT }}
+                    onAnimationComplete={() => {
+                        if (i === layers.length - 1 && layer.loaded) setLayers(ls => ls.slice(-1));
+                    }}
+                >
+                    <ImageWithFallback
+                        mobileSrc={getImageUrl(layer.movie.poster_path, 'w780') || undefined}
+                        desktopSrc={getImageUrl(layer.movie.backdrop_path, 'original') || undefined}
+                        desktopSrcSet={getBackdropSrcSet(layer.movie.backdrop_path)}
+                        sizes={BACKDROP_HERO_SIZES}
+                        src={getImageUrl(layer.movie.backdrop_path, 'original') || undefined}
+                        alt={layer.movie.title}
+                        className="w-full h-full object-cover"
+                        loading="eager"
+                        onLoad={() => markLoaded(layer.movie.id)}
+                    />
+                    <div className="absolute inset-0 pointer-events-none">
+                        <div className="absolute inset-0 bg-black/10" />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-black/40" />
+                    </div>
+                </motion.div>
+            ))}
+        </>
+    );
+};
 
 const HomeHero: React.FC<HomeHeroProps> = ({
     movie,
-    currentIndex,
     setCurrentIndex,
     dateString,
     availableDates,
     displayDate,
+    filmDate,
     handleDateSelect,
-    handleRandomNavigation,
     dir,
+    direction,
+    pending,
 }) => {
+    const reduceMotion = useReducedMotion();
+    const isFinalChapter = filmDate.getFullYear() === 2025 && filmDate.getMonth() === 11 && filmDate.getDate() === 9;
+    const slide = { direction, still: !!reduceMotion };
     const [isCalendarOpen, setIsCalendarOpen] = useState(false);
-    const [isDiscoverOpen, setIsDiscoverOpen] = useState(false);
     // Immersive mode removed per user request
     const [showTrailer, setShowTrailer] = useState(false);
-    const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
     const [isShareOpen, setIsShareOpen] = useState(false);
     const [isIdle, setIsIdle] = useState(false);
     const idleTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -51,32 +130,29 @@ const HomeHero: React.FC<HomeHeroProps> = ({
         }, 3000); // Hide after 3 seconds of inactivity
     };
 
-    // Clean up timer on unmount or when modal closes
-    useEffect(() => {
-        if (!showTrailer) {
-            if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-            setIsIdle(false);
-        } else {
-            resetIdleTimer();
-        }
-        return () => {
-            if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-        };
-    }, [showTrailer]);
-    const { isSeen, isInBucket, toggleSeen, toggleBucket } = useEngagement(movie.id);
+    const openTrailer = () => {
+        setShowTrailer(true);
+        resetIdleTimer();
+    };
+
+    const closeTrailer = () => {
+        setShowTrailer(false);
+        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+        setIsIdle(false);
+    };
+
+    // Clear the idle timer on unmount
+    useEffect(() => () => {
+        if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    }, []);
 
     // Refs
-    const discoverRef = useRef<HTMLDivElement>(null);
     const calendarButtonRef = useRef<HTMLDivElement>(null);
     const calendarDropdownRef = useRef<HTMLDivElement>(null);
 
     // Handle Click Outside & Escape
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
-            // Discover Menu
-            if (isDiscoverOpen && discoverRef.current && !discoverRef.current.contains(event.target as Node)) {
-                setIsDiscoverOpen(false);
-            }
             // Calendar Menu
             if (isCalendarOpen &&
                 calendarDropdownRef.current && !calendarDropdownRef.current.contains(event.target as Node) &&
@@ -87,7 +163,6 @@ const HomeHero: React.FC<HomeHeroProps> = ({
 
         const handleEsc = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
-                setIsDiscoverOpen(false);
                 setIsCalendarOpen(false);
             }
         };
@@ -99,7 +174,7 @@ const HomeHero: React.FC<HomeHeroProps> = ({
             document.removeEventListener('mousedown', handleClickOutside);
             document.removeEventListener('keydown', handleEsc);
         };
-    }, [isDiscoverOpen, isCalendarOpen]);
+    }, [isCalendarOpen]);
 
     // TRAILER LOGIC
 
@@ -108,13 +183,13 @@ const HomeHero: React.FC<HomeHeroProps> = ({
     // Handle ESC key to close trailer
     useEffect(() => {
         const handleEsc = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setShowTrailer(false);
+            if (e.key === 'Escape') closeTrailer();
         };
         if (showTrailer) window.addEventListener('keydown', handleEsc);
         return () => window.removeEventListener('keydown', handleEsc);
     }, [showTrailer]);
 
-    const microTextStyle = "text-[10px] opacity-50 uppercase tracking-widest font-mono";
+    const microTextStyle = "text-[12px] opacity-75 uppercase tracking-[0.06em] font-mono";
 
     return (
         <div className="relative h-[100svh] w-full overflow-hidden">
@@ -126,6 +201,7 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
                         transition={{ duration: 0.5 }}
+                        data-overlay
                         className="fixed inset-0 z-[200] bg-black flex flex-col items-center justify-center p-4 md:p-12"
                         onMouseMove={() => resetIdleTimer()}
                         onTouchStart={() => resetIdleTimer()}
@@ -151,8 +227,8 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                         {/* Close Button (Below Video, Auto-Hide) */}
                         <div className={`mt-8 md:mt-10 transition-opacity duration-500 ${isIdle ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
                             <button
-                                onClick={() => setShowTrailer(false)}
-                                className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 bg-white/10 backdrop-blur-md text-white/50 hover:bg-white hover:text-black transition-all flex items-center justify-center group"
+                                onClick={closeTrailer}
+                                className="w-10 h-10 md:w-12 md:h-12 rounded-full border border-white/20 bg-white/10 backdrop-blur-md text-white/62 hover:bg-white hover:text-black transition-all flex items-center justify-center group"
                             >
                                 <svg className="w-5 h-5 md:w-6 md:h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
                             </button>
@@ -160,33 +236,8 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                     </motion.div>
                 )}
             </AnimatePresence>
-            {/* Background Image (Persist across modes) */}
-            <AnimatePresence mode="wait">
-                <motion.div
-                    key={movie.id}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.45 }}
-                    className="absolute inset-0 z-0"
-                // Click handler removed - no immersive mode to exit
-                >
-                    <ImageWithFallback
-                        mobileSrc={getImageUrl(movie.poster_path, 'w780') || undefined}
-                        desktopSrc={getImageUrl(movie.backdrop_path, 'original') || undefined}
-                        src={getImageUrl(movie.backdrop_path, 'original') || undefined}
-                        alt={movie.title}
-                        className="w-full h-full object-cover"
-                        loading="eager"
-                    />
-
-                    {/* Normal Mode: Gradients active (Always visible, no generic fade) */}
-                    <div className="absolute inset-0 pointer-events-none">
-                        <div className="absolute inset-0 bg-black/10" />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black via-transparent to-black/40" />
-                    </div>
-                </motion.div>
-            </AnimatePresence>
+            {/* Background image: the new one fades in over the old, which stays until it is covered */}
+            <BackdropStack movie={movie} />
 
             {/* Immersive Center Logo REMOVED */}
 
@@ -212,46 +263,8 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                 {/* Top Bar */}
                 <div className="relative w-full flex items-center justify-between z-[70] h-12 pointer-events-none">
 
-                    {/* LEFT: Discover Menu */}
-                    <div className="w-1/3 flex items-center pl-2 pointer-events-auto">
-                        <div className="relative flex items-center" ref={discoverRef}>
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    setIsDiscoverOpen(!isDiscoverOpen);
-                                }}
-                                className="text-white hover:opacity-50 transition-opacity flex items-center p-2"
-                                title="Discover"
-                            >
-                                {/* Mobile: Icon */}
-                                <Menu className="w-5 h-5 stroke-[1.5] md:hidden" />
-                                {/* Desktop: Text */}
-                                <span className="hidden md:block text-xs font-bold uppercase tracking-widest ml-2">DISCOVER</span>
-                            </button>
-                            <AnimatePresence>
-                                {isDiscoverOpen && (
-                                    <motion.div
-                                        initial="hidden"
-                                        animate="visible"
-                                        exit="exit"
-                                        variants={{
-                                            hidden: { clipPath: "inset(0% 0% 100% 0%)", opacity: 0 },
-                                            visible: { clipPath: "inset(0% 0% 0% 0%)", opacity: 1, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } },
-                                            exit: { clipPath: "inset(0% 0% 100% 0%)", opacity: 0, transition: { duration: 0.2 } }
-                                        }}
-                                        className="absolute top-full left-2 pt-2 z-[100] origin-top"
-                                    >
-                                        <div className="bg-black/90 backdrop-blur-md border border-white/10 p-4 min-w-[160px] max-w-[90vw] flex flex-col gap-3 shadow-2xl">
-                                            <Link to="/popular" state={{ resetPage: true }} className="text-[10px] uppercase tracking-widest hover:text-white text-white/80 transition-colors">Popular</Link>
-                                            <Link to="/now-playing" state={{ resetPage: true }} className="text-[10px] uppercase tracking-widest hover:text-white text-white/80 transition-colors">Now Playing</Link>
-                                            <Link to="/upcoming" state={{ resetPage: true }} className="text-[10px] uppercase tracking-widest hover:text-white text-white/80 transition-colors">Upcoming</Link>
-                                            <Link to="/top-rated" state={{ resetPage: true }} className="text-[10px] uppercase tracking-widest hover:text-white text-white/80 transition-colors">Top Rated</Link>
-                                        </div>
-                                    </motion.div>
-                                )}
-                            </AnimatePresence>
-                        </div>
-                    </div>
+                    {/* LEFT: empty slot keeps the logo centred */}
+                    <div className="w-1/3" />
 
                     {/* CENTER: Title (Destination for Logo) */}
                     <div className="absolute left-1/2 -translate-x-1/2 flex items-center gap-4 -mt-2 md:-mt-4 pointer-events-auto">
@@ -273,7 +286,7 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                                     e.stopPropagation();
                                     setIsCalendarOpen(!isCalendarOpen);
                                 }}
-                                className="group flex items-center gap-2 text-xs tracking-widest uppercase font-mono font-bold hover:opacity-50 transition-opacity cursor-pointer whitespace-nowrap p-2"
+                                className="group flex items-center gap-2 text-xs tracking-[0.06em] uppercase font-mono font-bold hover:opacity-50 transition-opacity cursor-pointer whitespace-nowrap p-2"
                                 title="View Archive"
                             >
                                 {/* Desktop: FULL DATE (DEC 08 2024) - Underlined now */}
@@ -303,39 +316,36 @@ const HomeHero: React.FC<HomeHeroProps> = ({
 
                 {/* Center: Title */}
                 <div className="relative z-20 flex-1 flex items-end justify-between pb-4 pointer-events-auto">
-                    <div className="text-left max-w-[70%] md:max-w-[60%]">
-                        <AnimatePresence mode="wait">
+                    <div className={`relative text-left max-w-[70%] md:max-w-[60%] transition-opacity duration-200 ${pending ? 'opacity-50' : 'opacity-100'}`}>
+                        <AnimatePresence mode="popLayout" initial={false} custom={slide}>
                             <motion.div
                                 key={movie.id}
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                exit={{ opacity: 0 }}
-                                transition={{ duration: 0.45 }}
+                                custom={slide}
+                                variants={titleVariants}
+                                initial="enter"
+                                animate="center"
+                                exit="exit"
                             >
                                 {/* FINAL CHAPTER BADGE */}
-                                {(displayDate.getFullYear() === 2025 && displayDate.getMonth() === 11 && displayDate.getDate() === 9) && (
-                                    <div className="mb-4 inline-block px-3 py-1 border border-green-500/50 bg-green-500/10 text-green-400 text-xs font-mono tracking-widest uppercase backdrop-blur-md">
+                                {isFinalChapter && (
+                                    <div className="mb-4 inline-block px-3 py-1 border border-green-500/50 bg-green-500/10 text-green-400 text-xs font-mono tracking-[0.06em] uppercase backdrop-blur-md">
                                         THE FINAL CHAPTER
                                     </div>
                                 )}
 
 
-                                <p className="text-white/60 text-sm md:text-base font-mono mb-2 tracking-wide max-w-2xl">
-                                    {(displayDate.getFullYear() === 2025 && displayDate.getMonth() === 11 && displayDate.getDate() === 9)
+                                <p className="text-white/60 text-sm md:text-base font-sans mb-2 tracking-wide max-w-2xl">
+                                    {isFinalChapter
                                         ? "\"Life isn't like in the movies. You have to leave. Because leaving proves it was real.\""
                                         : movie.tagline
                                     }
                                 </p>
 
                                 <Link to={`/movie/${movie.id}`} state={{ category: 'popular', fromHome: true }} className="block group w-fit">
-                                    {/* Nov 26 Mobile Optimization: Force Single Line */}
-                                    <h1 className={`font-black leading-none tracking-tighter uppercase opacity-100 drop-shadow-2xl font-mono group-hover:opacity-100 transition-opacity text-white ${(displayDate.getMonth() === 10 && displayDate.getDate() === 26)
-                                            ? 'whitespace-nowrap text-[2.5rem] md:text-[clamp(3.5rem,9vw,8rem)]' // Force smaller single line on mobile for Nov 26
-                                            : 'text-balance text-[clamp(3.5rem,9vw,8rem)]'
-                                        }`}>
+                                    <h1 className="font-black leading-none  uppercase opacity-100 drop-shadow-2xl  group-hover:opacity-100 transition-opacity text-white text-balance text-[clamp(3.5rem,9vw,8rem)] font-sans tracking-[-0.03em]">
                                         {movie.title}
-                                        <span className="inline-block align-baseline ml-3 md:ml-4 text-[9px] md:text-xs opacity-70 font-normal text-white/60 border border-white/10 px-2 py-0.5 rounded-full tracking-widest relative -top-[2px] md:-top-[4px]">
-                                            {movie.release_date ? new Date(movie.release_date).getFullYear() : ''}
+                                        <span className="inline-block align-baseline ml-3 md:ml-4 text-[12px] md:text-xs opacity-70 font-normal text-white/60 border border-white/10 px-2 py-0.5 rounded-full tracking-[0.06em] relative -top-[2px] md:-top-[4px]">
+                                            {tmdbYear(movie.release_date)}
                                         </span>
                                     </h1>
                                 </Link>
@@ -350,54 +360,21 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                     {/* Desktop Action Group (Hidden on Mobile) */}
                     <div className="hidden md:flex flex-row items-center gap-2 ml-4 mb-1 mr-0">
 
-                        {/* Group 1: Personal */}
-                        <div className="flex flex-row items-center gap-2">
-                            <button
-                                onClick={toggleSeen}
-                                className={`border ${isSeen ? 'border-green-500/50 bg-green-500/20 text-green-400' : 'border-white/20 bg-black/20 text-white'} backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none`}
-                                title={isSeen ? "Seen" : "Mark as Seen"}
-                            >
-                                {isSeen ? <Check className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                                <span>{isSeen ? 'SEEN' : 'SEEN'}</span>
-                            </button>
-
-                            <button
-                                onClick={toggleBucket}
-                                className={`border ${isInBucket ? 'border-orange-500/50 bg-orange-500/20 text-orange-400' : 'border-white/20 bg-black/20 text-white'} backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none`}
-                                title={isInBucket ? "In Bucket List" : "Add to Bucket List"}
-                            >
-                                {isInBucket ? <Bookmark className="w-4 h-4 fill-current" /> : <Plus className="w-4 h-4" />}
-                                <span>{isInBucket ? 'LIST' : 'LIST'}</span>
-                            </button>
-                        </div>
-
-                        {/* Divider (Vertically Centered, no extra margin, relying on parent gap) */}
-                        <div className="w-px h-8 bg-white/20 self-center"></div>
-
                         {/* Group 2: Media */}
                         <div className="flex flex-row items-center gap-2">
                             <button
                                 onClick={() => setIsShareOpen(true)}
-                                className="border border-white/20 bg-black/20 backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none"
+                                className="border border-white/20 bg-black/20 backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[12px] font-bold tracking-[0.06em] uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none font-mono"
                                 title="Share"
                             >
                                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><polyline points="16 6 12 2 8 6" /><line x1="12" y1="2" x2="12" y2="15" /></svg>
                                 <span>SHARE</span>
                             </button>
 
-                            <button
-                                onClick={handleRandomNavigation}
-                                className="border border-white/20 bg-black/20 backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none"
-                                title="Switch to another candidate"
-                            >
-                                <Shuffle className="w-4 h-4" />
-                                <span>REROLL</span>
-                            </button>
-
                             {trailer && (
                                 <button
-                                    onClick={() => setShowTrailer(true)}
-                                    className="border border-white/20 bg-black/20 backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none"
+                                    onClick={openTrailer}
+                                    className="border border-white/20 bg-black/20 backdrop-blur-sm p-2 md:p-3 md:px-5 md:py-2.5 text-[12px] font-bold tracking-[0.06em] uppercase hover:bg-white hover:text-black transition-colors flex items-center justify-center gap-2 w-auto h-auto rounded-none font-mono"
                                     title="Play Trailer"
                                 >
                                     <svg className="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
@@ -410,84 +387,20 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                     {/* Mobile Control Panel (Floating Glass Orbs) */}
                     <div className="md:hidden flex flex-col items-end gap-4 mb-2 ml-4 mr-3 relative z-50">
 
-                        {/* Expandable Menu (Floating Bubbles) */}
-                        <AnimatePresence>
-                            {isMobileMenuOpen && (
-                                <motion.div
-                                    initial="hidden"
-                                    animate="visible"
-                                    exit="exit"
-                                    // Origin bottom for upward expansion
-                                    className="absolute bottom-full mb-4 right-0 flex flex-col items-center gap-3 origin-bottom"
-                                    variants={{
-                                        hidden: { clipPath: "inset(100% 0% 0% 0%)", opacity: 0 },
-                                        visible: { clipPath: "inset(0% 0% 0% 0%)", opacity: 1, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } },
-                                        exit: { clipPath: "inset(100% 0% 0% 0%)", opacity: 0, transition: { duration: 0.2 } }
-                                    }}
-                                >
-                                    {/* MENU ITEMS: Rendered flat, animation handled by parent clip-path */}
-
-                                    {/* SHARE */}
-                                    <button
-                                        onClick={() => {
-                                            setIsShareOpen(true);
-                                            setIsMobileMenuOpen(false);
-                                        }}
-                                        className="w-11 h-11 flex items-center justify-center rounded-full border border-white/10 bg-black/30 backdrop-blur-xl text-white shadow-lg hover:bg-white hover:text-black transition-all active:scale-90"
-                                        style={{ WebkitTapHighlightColor: 'transparent' }}
-                                    >
-                                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><polyline points="16 6 12 2 8 6" /><line x1="12" y1="2" x2="12" y2="15" /></svg>
-                                    </button>
-
-                                    {/* SEEN */}
-                                    <button
-                                        onClick={() => {
-                                            toggleSeen();
-                                        }}
-                                        className={`w-11 h-11 flex items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all active:scale-90 ${isSeen ? 'bg-green-500/20 text-green-400 border-green-500/30' : 'border-white/10 bg-black/30 text-white'} hover:bg-white hover:text-black`}
-                                        style={{ WebkitTapHighlightColor: 'transparent' }}
-                                    >
-                                        {isSeen ? <Check className="w-5 h-5 drop-shadow-[0_0_3px_rgba(74,222,128,0.5)]" strokeWidth={2} /> : <Eye className="w-5 h-5" strokeWidth={1.5} />}
-                                    </button>
-
-                                    {/* LIST */}
-                                    <button
-                                        onClick={() => {
-                                            toggleBucket();
-                                        }}
-                                        className={`w-11 h-11 flex items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all active:scale-90 ${isInBucket ? 'bg-amber-500/20 text-amber-400 border-amber-500/30' : 'border-white/10 bg-black/30 text-white'} hover:bg-white hover:text-black`}
-                                        style={{ WebkitTapHighlightColor: 'transparent' }}
-                                    >
-                                        {isInBucket ? <Bookmark className="w-5 h-5 fill-current drop-shadow-[0_0_3px_rgba(251,191,36,0.5)]" /> : <Plus className="w-5 h-5" strokeWidth={1.5} />}
-                                    </button>
-
-                                    {/* REROLL */}
-                                    <button
-                                        onClick={(e) => {
-                                            handleRandomNavigation(e);
-                                            setIsMobileMenuOpen(false);
-                                        }}
-                                        className="w-11 h-11 flex items-center justify-center rounded-full border border-white/10 bg-black/30 backdrop-blur-xl text-white shadow-lg hover:bg-white hover:text-black transition-all active:scale-90"
-                                        style={{ WebkitTapHighlightColor: 'transparent' }}
-                                    >
-                                        <Shuffle className="w-5 h-5" strokeWidth={1.5} />
-                                    </button>
-                                </motion.div>
-                            )}
-                        </AnimatePresence>
-
-                        {/* Trigger Button (Menu) */}
+                        {/* Share */}
                         <button
-                            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                            className={`w-11 h-11 flex items-center justify-center rounded-full border shadow-lg backdrop-blur-xl transition-all z-40 ${isMobileMenuOpen ? 'border-white text-white bg-white/20' : 'border-white/10 text-white bg-black/30'}`}
+                            onClick={() => setIsShareOpen(true)}
+                            aria-label="Share"
+                            className="w-11 h-11 flex items-center justify-center rounded-full border border-white/10 bg-black/30 backdrop-blur-xl text-white shadow-lg hover:bg-white hover:text-black transition-all active:scale-90 z-40"
+                            style={{ WebkitTapHighlightColor: 'transparent' }}
                         >
-                            {isMobileMenuOpen ? <X className="w-6 h-6" strokeWidth={1.5} /> : <ChevronUp className="w-6 h-6" strokeWidth={1.5} />}
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /><polyline points="16 6 12 2 8 6" /><line x1="12" y1="2" x2="12" y2="15" /></svg>
                         </button>
 
                         {/* Play Button (Anchor) */}
                         {trailer && (
                             <button
-                                onClick={() => setShowTrailer(true)}
+                                onClick={openTrailer}
                                 className="w-11 h-11 flex items-center justify-center rounded-full border border-white/10 bg-black/30 backdrop-blur-xl text-white shadow-lg hover:scale-105 transition-transform z-40"
                             >
                                 <svg className="w-5 h-5 fill-current mr-0.5" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg>
@@ -516,7 +429,7 @@ const HomeHero: React.FC<HomeHeroProps> = ({
                     <SharePosterModal
                         movie={movie}
                         isDaily={true} // HomeHero is theoretically the "Daily" view, but can show past dates.
-                        date={displayDate} // Explicitly pass the currently viewed date
+                        date={filmDate}
                         onClose={() => setIsShareOpen(false)}
                     />
                 )

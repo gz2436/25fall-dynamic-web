@@ -1,7 +1,9 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 
-import { Share2, X } from 'lucide-react';
 import { Movie } from '../../types/tmdb';
+
+// letterSpacing is newer than TypeScript's DOM types in this project
+type CanvasWithSpacing = CanvasRenderingContext2D & { letterSpacing: string };
 
 const getImageUrl = (path: string | null | undefined, size = 'w780') => {
     if (!path) return '';
@@ -134,19 +136,17 @@ const drawPosterContent = async (
     }
 
     // Date
+    // `date` is the local calendar day shown on Home; format it in local time.
     const displayDate = date ? new Date(date) : (isDaily ? new Date() : null);
-    const useUTC = !!date;
 
     if (displayDate) {
         const dateText = displayDate.toLocaleDateString('en-US', {
             month: 'short',
             day: '2-digit',
-            timeZone: useUTC ? 'UTC' : undefined
         }).toUpperCase();
 
         const yearText = displayDate.toLocaleDateString('en-US', {
             year: 'numeric',
-            timeZone: useUTC ? 'UTC' : undefined
         });
 
         ctx.textBaseline = 'top';
@@ -221,7 +221,7 @@ const drawPosterContent = async (
         const maxTitleWidth = width * 0.65;
 
         const words = (movie.title || '').toUpperCase().split(' ');
-        let lines = [];
+        const lines = [];
         let currentLine = words[0];
         for (let i = 1; i < words.length; i++) {
             const width = ctx.measureText(currentLine + " " + words[i]).width;
@@ -236,10 +236,10 @@ const drawPosterContent = async (
 
         lines.reverse().forEach((line) => {
             cursorY -= lineHeight;
-            if ('letterSpacing' in ctx) (ctx as any).letterSpacing = `${titleSpacing}px`;
+            if ('letterSpacing' in ctx) (ctx as CanvasWithSpacing).letterSpacing = `${titleSpacing}px`;
             ctx.fillText(line, p12, cursorY);
         });
-        if ('letterSpacing' in ctx) (ctx as any).letterSpacing = '0px';
+        if ('letterSpacing' in ctx) (ctx as CanvasWithSpacing).letterSpacing = '0px';
 
         if (movie.tagline) {
             cursorY -= (16 * scale);
@@ -313,7 +313,7 @@ const drawPosterContent = async (
         const maxTitleWidth = width - (pSide * 2) - qrSize - 20;
 
         const words = (movie.title || '').toUpperCase().split(' ');
-        let lines = [];
+        const lines = [];
         let currentLine = words[0];
         for (let i = 1; i < words.length; i++) {
             const width = ctx.measureText(currentLine + " " + words[i]).width;
@@ -328,10 +328,10 @@ const drawPosterContent = async (
 
         lines.reverse().forEach((line) => {
             cursorY -= lineHeight;
-            if ('letterSpacing' in ctx) (ctx as any).letterSpacing = `${titleSpacing}px`;
+            if ('letterSpacing' in ctx) (ctx as CanvasWithSpacing).letterSpacing = `${titleSpacing}px`;
             ctx.fillText(line, pSide, cursorY);
         });
-        if ('letterSpacing' in ctx) (ctx as any).letterSpacing = '0px';
+        if ('letterSpacing' in ctx) (ctx as CanvasWithSpacing).letterSpacing = '0px';
         ctx.shadowColor = 'transparent';
 
         if (movie.tagline) {
@@ -345,7 +345,6 @@ const drawPosterContent = async (
 };
 
 const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isDaily, date }) => {
-    const posterRef = useRef<HTMLDivElement>(null);
     const [isGenerating, setIsGenerating] = useState(false);
     const [posterSrc, setPosterSrc] = useState<string | null>(null);
     const [qrAssets, setQrAssets] = useState<{ light: HTMLImageElement | null; dark: HTMLImageElement | null }>({ light: null, dark: null });
@@ -541,7 +540,7 @@ const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isD
     if (!movie) return null;
 
     return (
-        <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] backdrop-blur-md bg-black/90 md:gap-6" onClick={onClose}>
+        <div data-overlay className="fixed inset-0 z-[100] flex flex-col items-center justify-center p-4 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] backdrop-blur-md bg-black/90 md:gap-6" onClick={onClose}>
 
             {/* Main Content Area - Flexible Space on Mobile, Compact on Desktop */}
             <div className="relative flex-1 md:flex-none w-full flex items-center justify-center overflow-hidden min-h-0 py-4" onClick={e => e.stopPropagation()}>
@@ -562,7 +561,7 @@ const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isD
                                     alt="Generated Poster"
                                     className="max-w-full max-h-[75vh] w-auto h-auto object-contain block pointer-events-auto select-none"
                                 />
-                                <div className="absolute inset-x-0 bottom-0 bg-black/60 backdrop-blur text-white/90 text-[10px] uppercase font-bold py-3 text-center pointer-events-none transition-opacity">
+                                <div className="absolute inset-x-0 bottom-0 bg-black/60 backdrop-blur text-white/90 text-[12px] uppercase font-bold py-3 text-center pointer-events-none transition-opacity font-mono">
                                     Long Press to Save Image
                                 </div>
                             </div>
@@ -571,7 +570,7 @@ const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isD
                         {/* Loading/Error Overlays */}
                         {(!isPreviewReady && !generatedImage) && (
                             <div className="absolute inset-0 flex items-center justify-center bg-white/5 backdrop-blur-sm z-20">
-                                <span className="text-xs uppercase tracking-widest text-white/70 animate-pulse font-mono">
+                                <span className="text-xs uppercase tracking-[0.06em] text-white/70 animate-pulse font-mono">
                                     {error ? 'ERROR' : 'GENERATING PREVIEW...'}
                                 </span>
                             </div>
@@ -579,7 +578,7 @@ const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isD
 
                         {error && (
                             <div className="absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-md z-20">
-                                <span className="text-xs uppercase tracking-widest text-red-400 font-mono border border-red-500/50 px-4 py-2 bg-red-950/30 rounded">
+                                <span className="text-xs uppercase tracking-[0.06em] text-red-400 font-mono border border-red-500/50 px-4 py-2 bg-red-950/30 rounded">
                                     {error}
                                 </span>
                             </div>
@@ -593,7 +592,7 @@ const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isD
                 {generatedImage ? (
                     <button
                         onClick={onClose}
-                        className="border border-white/20 bg-white text-black backdrop-blur-sm p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-gray-200 transition-colors rounded-none w-auto"
+                        className="border border-white/20 bg-white text-black backdrop-blur-sm p-3 md:px-5 md:py-2.5 text-[12px] font-bold tracking-[0.06em] uppercase hover:bg-gray-200 transition-colors rounded-none w-auto font-mono"
                     >
                         DONE
                     </button>
@@ -601,14 +600,14 @@ const SharePosterModal: React.FC<SharePosterModalProps> = ({ movie, onClose, isD
                     <>
                         <button
                             onClick={onClose}
-                            className="border border-white/20 bg-black/20 backdrop-blur-sm p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-white hover:text-black transition-colors rounded-none w-auto text-white"
+                            className="border border-white/20 bg-black/20 backdrop-blur-sm p-3 md:px-5 md:py-2.5 text-[12px] font-bold tracking-[0.06em] uppercase hover:bg-white hover:text-black transition-colors rounded-none w-auto text-white font-mono"
                         >
                             CLOSE
                         </button>
                         <button
                             onClick={handleDownload}
                             disabled={!canSave}
-                            className="border border-white/20 bg-white text-black backdrop-blur-sm p-3 md:px-5 md:py-2.5 text-[10px] font-bold tracking-widest uppercase hover:bg-gray-200 transition-colors flex items-center justify-center gap-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed w-auto"
+                            className="border border-white/20 bg-white text-black backdrop-blur-sm p-3 md:px-5 md:py-2.5 text-[12px] font-bold tracking-[0.06em] uppercase hover:bg-gray-200 transition-colors flex items-center justify-center gap-2 rounded-none disabled:opacity-50 disabled:cursor-not-allowed w-auto font-mono"
                         >
                             {isGenerating ? 'SAVING...' : error ? 'Error' : !isPreviewReady ? 'LOADING...' : 'SAVE_POSTER'}
                         </button>
